@@ -69,6 +69,7 @@
   .leg { display: inline-flex; align-items: center; gap: 5px; }
   .leg i { display: inline-block; width: 18px; height: 0; border-top: 3px solid; }
   .leg i.dash { border-top: 2px dashed; }
+  .leg i.dot { border-top: 3px dotted; }
   .leg i.band { height: 10px; border: 1px dashed; border-radius: 2px; }
   .leg i.evt { width: 0; height: 12px; border-top: 0; border-left: 2px dashed var(--event); }
   table.sum { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -191,6 +192,7 @@
       <span class="opt-group">Excluir horas con menos de <input type="number" id="min-m2" min="0" step="10"> m²/h <small>(0 = sin filtro)</small></span>
       <label><input type="checkbox" id="chk-events" checked> Eventos</label>
       <label id="lbl-ciclo"><input type="checkbox" id="chk-ciclo" checked> Ciclo (min, eje derecho)</label>
+      <label id="lbl-perd"><input type="checkbox" id="chk-perd"> Pérdidas (eje derecho)</label>
     </div>
     <div class="opt-row">
       <span class="opt-group">Eje Y mín <input type="range" id="y-min"><span class="val" id="y-min-v">auto</span></span>
@@ -236,7 +238,7 @@ const SECT = {
 };
 
 let DATA = null, T0 = 0, chart = null;
-const ui = { sect: 'hor', res: 'month', metric: 'mean', events: true, ciclo: true, savedRange: null, frNext: 'A' };
+const ui = { sect: 'hor', res: 'month', metric: 'mean', events: true, ciclo: true, perd: false, savedRange: null, frNext: 'A' };
 const S = {
   hor: { line: 1, active: null, minM2: 100, yMin: null, yMax: null, fr: { A: null, B: null } },
   esm: { line: 1, active: null, minM2: 50, yMin: null, yMax: null, fr: { A: null, B: null } },
@@ -339,8 +341,9 @@ function hours(sect, fe, range) {
       const ms = T0 + s.t[i] * H;
       if (ms < f || ms >= t || s.m[i] < minM2) continue;
       const gas = s.g[i] * s.m[i], c = s.c ? s.c[i] : null, r = byT.get(ms);
-      if (r) { r.gas += gas; r.m += s.m[i]; if (c != null) r.cs.push(c); }
-      else byT.set(ms, { ms, gas, m: s.m[i], cs: c != null ? [c] : [] });
+      const p = s.p ? s.p[i] : null, pm = p != null ? p * s.m[i] : 0, pw = p != null ? s.m[i] : 0;
+      if (r) { r.gas += gas; r.m += s.m[i]; r.pm += pm; r.pw += pw; if (c != null) r.cs.push(c); }
+      else byT.set(ms, { ms, gas, m: s.m[i], pm, pw, cs: c != null ? [c] : [] });
     }
   });
   return [...byT.values()].sort((a, b) => a.ms - b.ms);
@@ -365,13 +368,14 @@ function aggregate(hrs) {
   hrs.forEach(r => {
     const k = bucketOf(r.ms);
     let x = b.get(k);
-    if (!x) { x = { x: k, gas: 0, m: 0, n: 0, g: [], cs: [] }; b.set(k, x); }
-    x.gas += r.gas; x.m += r.m; x.n++; x.g.push(r.gas / r.m); x.cs.push(...r.cs);
+    if (!x) { x = { x: k, gas: 0, m: 0, n: 0, pm: 0, pw: 0, g: [], cs: [] }; b.set(k, x); }
+    x.gas += r.gas; x.m += r.m; x.pm += r.pm; x.pw += r.pw; x.n++; x.g.push(r.gas / r.m); x.cs.push(...r.cs);
   });
   return [...b.values()].sort((a, c) => a.x - c.x).map(x => ({
     x: x.x, m: x.m, n: x.n,
     y: ui.metric === 'mean' ? x.gas / x.m : median(x.g),
     c: x.cs.length ? Math.round(median(x.cs)) : null,
+    pl: x.pw > 0 ? x.pm / x.pw : null,
   }));
 }
 
@@ -574,6 +578,7 @@ function renderSect() {
     : (S.hor.line === 0 ? 'Ambas: L1 + L3 sumados hora a hora (Σgas / Σm²).' : '');
   $('min-m2').value = S[sect].minM2;
   $('lbl-ciclo').style.display = sect === 'hor' && DATA.meta.has_ciclo ? '' : 'none';
+  $('lbl-perd').style.display = DATA.meta.has_perdidas ? '' : 'none';
   const ym = $('y-min'), yx = $('y-max');
   [ym, yx].forEach(r => { r.min = 0; r.max = cfg.yTop; r.step = cfg.yStep; });
   syncYControls();
@@ -631,6 +636,13 @@ function draw() {
       if (cp.length) datasets.push({ label: 'ciclo|' + fe, data: cp, borderColor: color, borderWidth: 1.2, borderDash: [5, 3], pointRadius: ui.res === 'hour' ? 0 : 2, pointBackgroundColor: color, tension: ui.res === 'month' ? 0.25 : 0, spanGaps: gap, yAxisID: 'y2' });
     });
   }
+  const withPerd = DATA.meta.has_perdidas && ui.perd;
+  if (withPerd) {
+    series.forEach(({ fe, pts, color }) => {
+      const pp = pts.filter(p => p.pl != null).map(p => ({ x: p.x, y: p.pl }));
+      if (pp.length) datasets.push({ label: 'perd|' + fe, data: pp, borderColor: color, borderWidth: 1.5, borderDash: [1, 3], borderCapStyle: 'round', pointStyle: 'rectRot', pointRadius: ui.res === 'hour' ? 0 : 3, pointBackgroundColor: '#fff', pointBorderColor: color, tension: 0, spanGaps: gap, yAxisID: 'y3' });
+    });
+  }
 
   const [rf, rt] = rangeMs();
   const scales = {
@@ -647,6 +659,11 @@ function draw() {
     scales.y2 = { position: 'right', grid: { drawOnChartArea: false },
       ticks: { font: { size: 10 }, color: '#d97706', callback: v => Math.round(v) + ' min' },
       title: { display: true, text: 'Ciclo (min)', font: { size: 11 }, color: '#d97706' } };
+  }
+  if (withPerd && datasets.some(d => d.yAxisID === 'y3')) {
+    scales.y3 = { position: 'right', grid: { drawOnChartArea: false },
+      ticks: { font: { size: 10 }, color: '#0f766e', callback: v => nf(v, 2) },
+      title: { display: true, text: 'Pérdidas', font: { size: 11 }, color: '#0f766e' } };
   }
 
   if (chart) chart.destroy();
@@ -665,6 +682,7 @@ function draw() {
             title: items => items.length ? fmtWhen(items[0].parsed.x, ui.res) : '',
             label: c => {
               if (c.dataset.label.startsWith('ciclo|')) return ` ${c.dataset.label.slice(6)} · ciclo ${Math.round(c.parsed.y)} min`;
+              if (c.dataset.label.startsWith('perd|')) return ` ${c.dataset.label.slice(5)} · pérdidas ${nf(c.parsed.y, 2)}`;
               const r = c.raw;
               return ` ${c.dataset.label}: ${nf(c.parsed.y, cfg.dec)} kWht/m² · ${nInt(r.m)} m² · ${r.n} h`;
             },
@@ -677,6 +695,7 @@ function draw() {
 
   const leg = series.map(x => `<span class="leg"><i style="border-color:${x.color}"></i>${x.fe}</span>`);
   if (withCiclo && series.length) leg.push(`<span class="leg" style="color:#d97706"><i class="dash" style="border-color:#d97706"></i>ciclo (mediana, eje derecho)</span>`);
+  if (withPerd && series.length) leg.push(`<span class="leg" style="color:#0f766e"><i class="dot" style="border-color:#0f766e"></i>pérdidas (media ponderada por m², eje derecho)</span>`);
   if (single && series[0].pts.length > 2) {
     leg.push(`<span class="leg"><i class="band" style="background:rgba(37,99,235,.08);border-color:#2563eb"></i>banda P25–P75</span>`);
     leg.push(`<span class="leg"><span class="good">▼</span> mejor periodo</span><span class="leg"><span class="bad">▲</span> peor periodo</span>`);
@@ -786,6 +805,7 @@ $('fr-clear').addEventListener('click', () => {
 $('min-m2').addEventListener('change', e => { S[ui.sect].minM2 = Math.max(0, Number(e.target.value) || 0); draw(); });
 $('chk-events').addEventListener('change', e => { ui.events = e.target.checked; draw(); });
 $('chk-ciclo').addEventListener('change', e => { ui.ciclo = e.target.checked; draw(); });
+$('chk-perd').addEventListener('change', e => { ui.perd = e.target.checked; draw(); });
 $('y-min').addEventListener('input', e => {
   const s = S[ui.sect]; s.yMin = Number(e.target.value);
   if (s.yMax != null && s.yMin >= s.yMax) s.yMax = s.yMin + SECT[ui.sect].yStep;

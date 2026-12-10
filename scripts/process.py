@@ -45,6 +45,8 @@ MIN_M2_FMT = 1000
 DEFAULT_MIN_M2_H = {"hor": 100, "esm": 50}
 
 CICLO_MIN, CICLO_MAX = 20.0, 120.0
+# Pérdidas por hora: se descartan las lecturas fuera de este rango (picos de registro)
+PERD_MIN, PERD_MAX = 0.0, 10.0
 
 # Referencia de tiempo: las horas se guardan como enteros desde esta fecha
 T0 = pd.Timestamp("2024-01-01 00:00:00")
@@ -120,6 +122,9 @@ def build_hourly(df: pd.DataFrame, lines: list, with_ciclo: bool) -> dict:
             if with_ciclo:
                 c = s["ciclo"].where((s["ciclo"] >= CICLO_MIN) & (s["ciclo"] <= CICLO_MAX))
                 entry["c"] = [None if pd.isna(v) else int(round(v)) for v in c]
+            if "perdidas" in s.columns:
+                pl = s["perdidas"].where((s["perdidas"] >= PERD_MIN) & (s["perdidas"] <= PERD_MAX))
+                entry["p"] = [None if pd.isna(v) else round(float(v), 3) for v in pl]
             out[f"{line}|{fe}"] = entry
     return out
 
@@ -164,6 +169,7 @@ def main():
             "generated": pd.Timestamp.now().strftime("%Y-%m-%dT%H:%M:%S"),
             "source": xlsx.name,
             "has_ciclo": has_ciclo,
+            "has_perdidas": "perdidas" in hor.columns or "perdidas" in esm.columns,
             "min_m2_h": DEFAULT_MIN_M2_H,
             "events": EVENTS,
         },
